@@ -1554,8 +1554,11 @@ end
 
 local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
 for _, o in ipairs(guiParent:GetChildren()) do if o.Name == "TDMacro" then o:Destroy() end end
-local Library = loadstring(isfile("claude_ui.lua") and readfile("claude_ui.lua")
-	or game:HttpGet("https://raw.githubusercontent.com/thientranduc214-collab/utd/main/claude_ui.lua"))()
+local uiSource = isfile("claude_ui.lua") and readfile("claude_ui.lua")
+if not (uiSource and uiSource:find("controlsSection", 1, true)) then
+	uiSource = game:HttpGet("https://raw.githubusercontent.com/thientranduc214-collab/utd/main/claude_ui.lua")
+end
+local Library = loadstring(uiSource)()
 local window = Library:window({ name = "Claude HUB", badge = "C", discord = false })
 do
 	local reasons, hidByUs = {}, false
@@ -2308,6 +2311,15 @@ task.spawn(function()
 	end
 end)
 
+local teleporting = false
+bind(lp.OnTeleport:Connect(function(state) teleporting = state ~= Enum.TeleportState.Failed end))
+
+local function reallyDisconnected()
+	if teleporting then return false end
+	local ok, msg = pcall(function() return game:GetService("GuiService"):GetErrorMessage() end)
+	return ok and msg ~= nil and msg ~= ""
+end
+
 task.spawn(function()
 	-- Disconnect / lost connection watcher
 	while alive do
@@ -2327,9 +2339,9 @@ task.spawn(function()
 				"**Stats:** " .. string.format("%dW / %d", cfg.stats.wins or 0, cfg.stats.matches or 0),
 			}, "\n"), 15158332)
 		end
-		if (not okNet) and cfg.autoReconnect then
+		if (not okNet) and cfg.autoReconnect and reallyDisconnected() then
 			task.wait(8)
-			if alive then
+			if alive and reallyDisconnected() then
 				pcall(function()
 					game:GetService("TeleportService"):Teleport(cfg.lobbyPlaceId or game.PlaceId, lp)
 				end)
