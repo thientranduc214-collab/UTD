@@ -509,7 +509,7 @@ local function webhookMatchEnd(info)
 		screenInfo = readEndScreen()
 		items = readMapRewards() or items
 		task.wait(0.4)
-	until os.clock() - t0 > 3 or (items and screenInfo.enemies and os.clock() - t0 > 1.2)
+	until os.clock() - t0 > (info.dungeon and 0.7 or 3) or (items and screenInfo.enemies and os.clock() - t0 > 1.2)
 	items = items or screenInfo.items
 	if items then noteRewards(items, table.concat(items, "|")) end
 	pendingReport = function(actionName)
@@ -524,6 +524,7 @@ local function webhookMatchEnd(info)
 		if screenInfo.gameTime then table.insert(lines, "**Thời gian game báo:** " .. screenInfo.gameTime) end
 		if screenInfo.enemies then table.insert(lines, "**Enemies kill:** " .. screenInfo.enemies) end
 		if screenInfo.exp then table.insert(lines, "**Exp:** " .. screenInfo.exp) end
+		if info.dungeonToken then table.insert(lines, "**DungeonToken pool:** " .. tostring(info.dungeonToken)) end
 		table.insert(lines, "**Session:** " .. tostring(math.floor((os.clock() - startTimeRef) / 60)) .. " phút")
 		table.insert(lines, "**Thống kê:** " .. string.format("%dW / %d trận", cfg.stats.wins, cfg.stats.matches))
 		table.insert(lines, "**Vote tiếp:** " .. tostring(actionName or "tự bấm"))
@@ -1372,7 +1373,7 @@ local function step()
 
 		if cfg.autoDungeon and G.isDungeon then
 			local won = gameCall(function() return G.root.roundStats.health > 0 end)
-			action = (won and (dungeonFloor() or 0) < cfg.dungeonStop) and "next" or "lobby"
+			action = (won and (dungeonFloor() or 0) < cfg.dungeonStop) and "replay" or "lobby"
 		end
 
 		setOverlay("end", true)
@@ -1393,7 +1394,9 @@ local function step()
 				won = gameCall(function() return G.root.roundStats.health > 0 end) == true,
 				title = matchTitle(),
 				started = runStart,
+				dungeon = G.isDungeon == true,
 			}
+			if info.dungeon then info.dungeonToken = gameCall(function() return G.data.dungeonRewardPool.DungeonToken end) end
 			runStart, matchStartedAt = nil, nil
 			if cfg.trackRewards or (cfg.webhookEnabled and cfg.webhook ~= "") then
 				rewardsPending = true
@@ -1409,17 +1412,20 @@ local function step()
 			and (roundOver == nil or roundOver.Visible or os.clock() - endStart > 10) then
 			if pendingReport then
 				flushReport(END_NAMES[action]) -- gửi trước khi bấm để không mất tin khi chuyển map
-				task.wait(0.8)
+				if not (cfg.autoDungeon and G.isDungeon) then task.wait(0.8) end
 			end
-			fire(END_VOTES[action])
 			endTries += 1
+			local dungeonUp = cfg.autoDungeon and G.isDungeon and action == "replay"
+			-- dự phòng: Replay chưa ăn mà màn hình chỉ có nút Next thì dùng Next
+			local vote = (dungeonUp and endTries > 1 and findEndButton("next")) and "next" or action
+			fire(END_VOTES[vote])
 			-- lệnh chưa ăn thì bấm luôn nút thật trên màn hình
 			if endTries > 1 then
-				local b = findEndButton(action)
+				local b = findEndButton(vote)
 				if b and b:IsA("GuiButton") then press(b.Activated) end
 			end
-			notify("Match over", "Voted: " .. END_NAMES[action])
-			endVoteAt = os.clock() + 2.5
+			notify("Match over", dungeonUp and "Sang tầng tiếp theo" or ("Voted: " .. END_NAMES[vote]))
+			endVoteAt = os.clock() + 5
 		end
 		-- không bấm tự động (Nothing / bạn tự bấm) thì vẫn gửi
 		if not rewardsPending and (not END_VOTES[action] or myEndVote() or os.clock() - endStart > 8) then flushReport(END_NAMES[action]) end
