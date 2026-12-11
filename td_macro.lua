@@ -20,42 +20,6 @@ local alive = true
 local connections = {}
 local function bind(c) table.insert(connections, c) return c end
 
--- ========== Anti AFK (Roblox kick sau 20 phút không thao tác) ==========
-local afk = { pulses = 0 }
-do
-	-- 1) tắt handler idle có sẵn (phải làm trước khi gắn handler của mình)
-	if getconnections then
-		pcall(function()
-			for _, c in ipairs(getconnections(lp.Idled)) do
-				if c.Disable then c:Disable() elseif c.Disconnect then c:Disconnect() end
-			end
-		end)
-	end
-	function afk.pulse()
-		local a = pcall(function()
-			local vu = game:GetService("VirtualUser")
-			vu:CaptureController()
-			vu:ClickButton2(Vector2.new())
-		end)
-		local b = pcall(function()
-			local vim = game:GetService("VirtualInputManager")
-			vim:SendKeyEvent(true, Enum.KeyCode.LeftControl, false, game)
-			task.wait(0.05)
-			vim:SendKeyEvent(false, Enum.KeyCode.LeftControl, false, game)
-		end)
-		if a or b then afk.pulses += 1 afk.last = os.clock() end
-	end
-	-- 2) phản ứng khi Roblox báo idle
-	bind(lp.Idled:Connect(afk.pulse))
-	-- 3) chủ động giả thao tác mỗi 60 giây, kể cả khi Idled không bắn
-	task.spawn(function()
-		while alive and getgenv().TD_INSTANCE == instance do
-			afk.pulse()
-			task.wait(120)
-		end
-	end)
-end
-
 local CFG_FILE = "td_macro_cfg_" .. lp.UserId .. ".json"
 if not isfile(CFG_FILE) and isfile("td_macro_cfg.json") then pcall(writefile, CFG_FILE, readfile("td_macro_cfg.json")) end
 local cfg = {
@@ -100,16 +64,6 @@ cfg.webhook = cfg.webhook or ""
 if cfg.webhookEnabled == nil then cfg.webhookEnabled = false end
 cfg.uiFont = cfg.uiFont or "Gotham"
 cfg.uiLang = cfg.uiLang or "vi"
-if cfg.autoReconnect == nil then cfg.autoReconnect = true end
-if cfg.trackRewards == nil then cfg.trackRewards = true end
-cfg.fpsBoost = cfg.fpsBoost == true
-cfg.noRender = cfg.noRender == true
-cfg.fpsCap = cfg.fpsCap or 0
-cfg.rewardTotals = cfg.rewardTotals or {}
-if cfg.autoHide == nil then cfg.autoHide = true end
-cfg.recordKey = cfg.recordKey or "F8"
-cfg.uiBold = cfg.uiBold == true
-if G.serverType == "Lobby" then cfg.lobbyPlaceId = game.PlaceId pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 local function save() pcall(writefile, CFG_FILE, Http:JSONEncode(cfg)) end
 
 local function fixIdentity() if setthreadidentity then pcall(setthreadidentity, 8) end end
@@ -142,204 +96,11 @@ local function isGameOver()
 end
 local function cash() return G.data.cash or 0 end
 local function wave() return gameCall(function() return G.root.wave.index end) or 0 end
-local function fire(name, ...)
-	local args = { ... }
-	local ok, e = pcall(function() G.FireNetwork(name, table.unpack(args)) end)
-	fixIdentity()
-	if not ok then warn("[ClaudeHUB] gửi " .. tostring(name) .. " lỗi:", e) end
-end
-
--- ========== Map Rewards (đọc đúng item đang hiện trên màn hình) ==========
-local rewardsPending = false -- true = đang chờ đọc quà, chưa vote
-local runStart = nil -- lúc bấm auto start
-local pendingReport = nil -- tin kết quả chờ tới lúc replay/next
-local function flushReport(actionName)
-	local report = pendingReport
-	pendingReport = nil
-	if report then
-		task.spawn(function()
-			local ok, e = pcall(report, actionName)
-			if not ok then warn("[ClaudeHUB Webhook]", e) end
-		end)
-	end
-end
-local lastRewardSig = nil
-local rewardTitle = nil
-
-local function guiText(d)
-	if not (d:IsA("TextLabel") or d:IsA("TextButton")) then return "" end
-	local t = d.ContentText
-	if t == nil or t == "" then t = d.Text or "" end
-	t = t:gsub("<[^>]->", ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
-	return t
-end
-
-local function onScreen(o)
-	while o do
-		if o:IsA("GuiObject") and not o.Visible then return false end
-		if o:IsA("LayerCollector") then return o.Enabled end
-		o = o.Parent
-	end
-	return false
-end
-
-local function isAmount(t) return t:match("^[xX]%s?%d[%d%.,]*[kKmMbB]?$") ~= nil end
-
-local lastFullScan = -10
-local function isRewardTitle(d) return guiText(d):lower() == "map rewards" end
-
-local function findRewardTitle(gui)
-	if rewardTitle then
-		if not (rewardTitle:IsDescendantOf(gui) and isRewardTitle(rewardTitle)) then rewardTitle = nil
-		elseif onScreen(rewardTitle) then return rewardTitle end
-	end
-	-- quét toàn bộ tối đa 6 giây một lần, chia nhỏ để không khựng khung hình
-	if os.clock() - lastFullScan < 15 then return nil end
-	lastFullScan = os.clock()
-	for i, d in ipairs(gui:GetDescendants()) do
-		if i % 300 == 0 then task.wait() end
-		if d:IsA("TextLabel") and isRewardTitle(d) then
-			rewardTitle = d
-			if onScreen(d) then return d end
-		end
-	end
-end
-
--- bảng mới tạo thì bắt ngay, khỏi phải quét
-task.spawn(function()
-	local gui = lp:WaitForChild("PlayerGui")
-	bind(gui.DescendantAdded:Connect(function(d)
-		if inMatch() and G.gameover ~= true then return end -- đang đánh: bỏ qua số sát thương, v.v.
-		if d:IsA("TextLabel") then
-			task.delay(0.2, function() if isRewardTitle(d) then rewardTitle = d end end)
-		end
-	end))
-end)
-
--- trả về { "Rubies x30", "Marine Hat x10" } hoặc nil nếu bảng không mở
-local function readMapRewards()
-	local ok, result = pcall(function()
-		local gui = lp:FindFirstChildOfClass("PlayerGui")
-		local title = gui and findRewardTitle(gui)
-		if not title then return nil end
-
-		-- khung gần tiêu đề nhất có chứa số lượng "xN"
-		local box, amounts = title.Parent, {}
-		while box and box ~= gui do
-			for _, d in ipairs(box:GetDescendants()) do
-				if isAmount(guiText(d)) and onScreen(d) then table.insert(amounts, d) end
-			end
-			if #amounts > 0 then break end
-			box = box.Parent
-		end
-
-		local items, usedCards = {}, {}
-		for _, amount in ipairs(amounts) do
-			-- đi lên từ số lượng tới ô item có chứa tên
-			local card, name = amount.Parent, nil
-			while card and card ~= box do
-				for _, d in ipairs(card:GetDescendants()) do
-					local t = guiText(d)
-					if t ~= "" and not isAmount(t) and t:find("%D") and onScreen(d) then name = t break end
-				end
-				if name then break end
-				card = card.Parent
-			end
-			local key = name and card or amount.Parent
-			if not usedCards[key] then
-				usedCards[key] = true
-				table.insert(items, (name or "(không rõ tên)") .. " " .. guiText(amount))
-			end
-		end
-		return #items > 0 and items or nil
-	end)
-	fixIdentity()
-	if ok then return result end
-	warn("[ClaudeHUB Rewards]", result)
-end
-
-local function roundOverGui()
-	local ok, r = pcall(function() return G.mainGui.MainFrames.RoundOver end)
-	fixIdentity()
-	if ok then return r end
-end
-
--- nút Next / Replay thật trên màn hình hết trận (nằm sâu bao nhiêu cũng tìm được)
-local function findEndButton(label)
-	local roundOver = roundOverGui()
-	if not roundOver then return end
-	local ok, found = pcall(function()
-		for _, d in ipairs(roundOver:GetDescendants()) do
-			if guiText(d):lower() == label and onScreen(d) then
-				local b = d
-				while b and b ~= roundOver and not b:IsA("GuiButton") do b = b.Parent end
-				return (b and b:IsA("GuiButton")) and b or d
-			end
-		end
-	end)
-	fixIdentity()
-	if ok then return found end
-end
-
--- "154 Enemies Defeated", "9,675 Exp", "lasted for 02:45" và khung REWARDS
-local function readEndScreen()
-	local info = {}
-	local ok, e = pcall(function()
-		local roundOver = roundOverGui()
-		if not roundOver then return end
-		local root = roundOver.Parent or roundOver
-		local rewardsTitle
-		for _, d in ipairs(root:GetDescendants()) do
-			local t = guiText(d):lower()
-			if t ~= "" and onScreen(d) then
-				info.enemies = info.enemies or t:match("([%d%.,]+) enemies")
-				info.exp = info.exp or t:match("^%+?([%d%.,]+) e?xp$")
-				info.gameTime = info.gameTime or t:match("lasted for ([%d:]+)")
-				if t == "rewards" then rewardsTitle = d end
-			end
-		end
-		local box = rewardsTitle and rewardsTitle.Parent
-		while box and box ~= root do
-			local items = {}
-			for _, d in ipairs(box:GetDescendants()) do
-				local amount = guiText(d)
-				if isAmount(amount) and onScreen(d) then
-					local card, name = d.Parent, nil
-					for _, x in ipairs(card:GetDescendants()) do
-						local t = guiText(x)
-						if t ~= "" and not isAmount(t) and t:find("%D") then name = t break end
-					end
-					table.insert(items, (name or card.Name) .. " " .. amount)
-				end
-			end
-			if #items > 0 then info.items = items break end
-			box = box.Parent
-		end
-	end)
-	fixIdentity()
-	if not ok then warn("[ClaudeHUB] đọc màn hình hết trận:", e) end
-	return info
-end
-
--- chờ bảng hiện ra và danh sách ngừng thay đổi (item hiện lần lượt)
-local function waitMapRewards(timeout)
-	local deadline = os.clock() + timeout
-	local items, sig, same = nil, nil, 0
-	while alive and os.clock() < deadline do
-		local now = readMapRewards()
-		if now then
-			local nowSig = table.concat(now, "|")
-			same = (nowSig == sig) and same + 1 or 0
-			items, sig = now, nowSig
-			if same >= 3 then break end
-		end
-		task.wait(0.35)
-	end
-	return items, sig
-end
+local function fire(name, ...) local args = { ... } gameCall(function() G.FireNetwork(name, table.unpack(args)) end) end
 
 -- ========== Discord Webhook ==========
 local matchStartedAt = nil
+runStart = nil -- lúc bấm auto start (biến global để không vượt giới hạn 200 local)
 local lastPlayState = nil -- "playing" | "lobby" | "disconnected"
 local lastWebhookAt = 0
 
@@ -406,8 +167,7 @@ local function matchTitle()
 	local stats = string.format("%dW/%d", (cfg.stats and cfg.stats.wins) or 0, (cfg.stats and cfg.stats.matches) or 0)
 
 	if isDungeon then
-		local floorText = floorN and (" · Tầng " .. tostring(floorN)) or ""
-		return string.format("Dungeon%s · %s · %s", floorText, tostring(mapId or "?"), stats)
+		return string.format("Dungeon%s · %s · %s", floorN and (" · Tầng " .. tostring(floorN)) or "", tostring(mapId or "?"), stats)
 	end
 	if gm == "InfiniteTower" then
 		return string.format("Infinite Tower · Wave %s · %s", tostring(waveN), stats)
@@ -428,6 +188,70 @@ startTimeRef = os.clock()
 local function matchMinutes()
 	if not matchStartedAt then return 0 end
 	return math.max(0, math.floor((os.clock() - matchStartedAt) / 60))
+end
+
+local function scrapeRoundRewards()
+	local out = {}
+	pcall(function()
+		local function clean(d)
+			if not (d:IsA("TextLabel") or d:IsA("TextButton")) then return "" end
+			local t = d.ContentText
+			if t == nil or t == "" then t = d.Text or "" end
+			t = t:gsub("<[^>]->", ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+			return t
+		end
+		local function visible(o)
+			while o do
+				if o:IsA("GuiObject") and not o.Visible then return false end
+				if o:IsA("LayerCollector") then return o.Enabled end
+				o = o.Parent
+			end
+			return false
+		end
+		local function isAmount(t) return t:match("^[xX]%s?%d[%d%.,]*[kKmMbB]?$") ~= nil end
+
+		local gui = lp:FindFirstChildOfClass("PlayerGui")
+		local enemies, exp, mapTitle, endTitle
+		for _, d in ipairs(gui:GetDescendants()) do
+			local t = clean(d):lower()
+			if t ~= "" and visible(d) then
+				enemies = enemies or t:match("([%d%.,]+) enemies")
+				exp = exp or t:match("^%+?([%d%.,]+) e?xp$")
+				if t == "map rewards" then mapTitle = d elseif t == "rewards" then endTitle = d end
+			end
+		end
+		if enemies then table.insert(out, "Enemies kill: " .. enemies) end
+		if exp then table.insert(out, "Exp: " .. exp) end
+
+		-- ưu tiên bảng Map Rewards, không có thì lấy khung REWARDS của màn hình hết trận
+		local title = mapTitle or endTitle
+		local box = title and title.Parent
+		while box and box ~= gui do
+			local found = {}
+			for _, d in ipairs(box:GetDescendants()) do
+				local amount = clean(d)
+				if isAmount(amount) and visible(d) then
+					local card, name = d.Parent, nil
+					for _, x in ipairs(card:GetDescendants()) do
+						local t = clean(x)
+						if t ~= "" and not isAmount(t) and t:find("%D") then name = t break end
+					end
+					table.insert(found, "• " .. (name or card.Name) .. " " .. amount)
+				end
+			end
+			if #found > 0 then
+				table.insert(out, "Phần thưởng:")
+				for _, line in ipairs(found) do table.insert(out, line) end
+				break
+			end
+			box = box.Parent
+		end
+	end)
+	local dungeonTok = G.isDungeon and gameCall(function() return G.data.dungeonRewardPool.DungeonToken end)
+	if dungeonTok then table.insert(out, "DungeonToken pool: " .. tostring(dungeonTok)) end
+	fixIdentity()
+	if #out == 0 then return "Không đọc được màn hình hết trận." end
+	return table.concat(out, "\n")
 end
 
 local function isDiscordWebhook(url)
@@ -484,55 +308,24 @@ local function sendWebhook(title, description, color, force)
 	return false, res
 end
 
--- cộng dồn quà; trả về true nếu là bảng mới (tránh đếm hai lần)
-local function noteRewards(items, sig)
-	if not sig or sig == lastRewardSig then return false end
-	lastRewardSig = sig
-	if cfg.trackRewards then
-		for _, item in ipairs(items) do
-			local name, num, suffix = item:match("^(.-) [xX]%s?([%d%.,]+)([kKmMbB]?)$")
-			if name then
-				local mult = ({ k = 1e3, m = 1e6, b = 1e9 })[suffix:lower()] or 1
-				local clean = num:gsub(",", "")
-				cfg.rewardTotals[name] = (cfg.rewardTotals[name] or 0) + (tonumber(clean) or 0) * mult
-			end
-		end
-		save()
-	end
-	return true
-end
-
-local function webhookMatchEnd(info)
-	-- tối đa 3 giây: màn hình hết trận tự teleport sau khoảng 10 giây
-	local t0, screenInfo, items = os.clock(), {}, nil
-	repeat
-		screenInfo = readEndScreen()
-		items = readMapRewards() or items
-		task.wait(0.4)
-	until os.clock() - t0 > 3 or (items and screenInfo.enemies and os.clock() - t0 > 1.2)
-	items = items or screenInfo.items
-	if items then noteRewards(items, table.concat(items, "|")) end
-	pendingReport = function(actionName)
-		local seconds = info.started and math.floor(os.clock() - info.started)
-		local duration = seconds and string.format("%d phút %02d giây", seconds // 60, seconds % 60) or "không rõ"
-		task.wait(math.max(0, 1.05 - (os.clock() - lastWebhookAt))) -- tránh bị chặn rate limit
-		local lines = {
-			"**Trận:** " .. info.title,
-			"**Kết quả:** " .. (info.won and "WIN" or "LOSE"),
-			"**Thời gian trận:** " .. duration,
-		}
-		if screenInfo.gameTime then table.insert(lines, "**Thời gian game báo:** " .. screenInfo.gameTime) end
-		if screenInfo.enemies then table.insert(lines, "**Enemies kill:** " .. screenInfo.enemies) end
-		if screenInfo.exp then table.insert(lines, "**Exp:** " .. screenInfo.exp) end
-		table.insert(lines, "**Session:** " .. tostring(math.floor((os.clock() - startTimeRef) / 60)) .. " phút")
-		table.insert(lines, "**Thống kê:** " .. string.format("%dW / %d trận", cfg.stats.wins, cfg.stats.matches))
-		table.insert(lines, "**Vote tiếp:** " .. tostring(actionName or "tự bấm"))
-		table.insert(lines, "")
-		table.insert(lines, "**🎁 Phần thưởng:**")
-		table.insert(lines, items and ("• " .. table.concat(items, "\n• ")) or "Không đọc được.")
-		sendWebhook(info.won and "✅ Match kết thúc — WIN" or "❌ Match kết thúc — LOSE", table.concat(lines, "\n"), info.won and 5763719 or 15158332)
-	end
-	rewardsPending = false
+local function webhookMatchEnd(actionName)
+	local won = gameCall(function() return G.root.roundStats.health > 0 end)
+	local rewards = scrapeRoundRewards()
+	local desc = table.concat({
+		"**Trận:** " .. matchTitle(),
+		"**Kết quả:** " .. (won and "WIN" or "LOSE"),
+		"**Thời gian trận:** " .. (runStart and string.format("%d phút %02d giây", math.floor(os.clock() - runStart) // 60, math.floor(os.clock() - runStart) % 60) or "không rõ"),
+		"**Session:** " .. tostring(math.floor((os.clock() - startTimeRef) / 60)) .. " phút",
+		"**Thống kê:** " .. string.format("%dW / %d trận", cfg.stats.wins, cfg.stats.matches),
+		"**Vote tiếp:** " .. tostring(actionName or "?"),
+		"",
+		"**Phần thưởng / UI:**",
+		"```",
+		rewards,
+		"```",
+	}, "\n")
+	runStart = nil
+	sendWebhook(won and "✅ Match kết thúc — WIN" or "❌ Match kết thúc — LOSE", desc, won and 5763719 or 15158332)
 end
 
 local function webhookState(state, extra)
@@ -802,7 +595,6 @@ end
 
 local status = "Starting"
 local notify = function() end
-local setOverlay = function() end -- gán trong phần giao diện
 
 local function isBad(pos)
 	for _, b in ipairs(bad) do if (b - pos).Magnitude < 2 then return true end end
@@ -1027,12 +819,9 @@ local function onCardVote(set)
 	if not alive or not cfg.enabled or not cfg.autoCards or type(set) ~= "table" or #set == 0 then return end
 	local i = pickCard(set)
 	local info = cardInfo(set[i])
-	setOverlay("card", true)
 	task.wait(1.5)
 	fire("PlayerVoteForChallenge", i)
 	notify("Card picked", tostring(info.title))
-	task.wait(1)
-	setOverlay("card", false)
 end
 
 gameCall(function()
@@ -1309,7 +1098,6 @@ local lastFloor
 local END_VOTES = { replay = "PlayerVoteReplay", next = "PlayerVoteNext", lobby = "PlayerVoteReturn" }
 local END_NAMES = { replay = "Replay", next = "Next", none = "nothing", lobby = "return to lobby" }
 local endVoteAt, endStart, gameoverVotes = 0, 0, nil
-local endTries = 0
 
 gameCall(function() G.OnNetworkEvent("GameoverVote", function(votes) gameoverVotes = votes end) end)
 local function myEndVote()
@@ -1334,8 +1122,6 @@ end
 local function step()
 	if not cfg.enabled then status = "Tạm dừng" return end
 	if not inMatch() then
-		flushReport()
-		setOverlay("end", false)
 		runStart = nil
 		if lastPlayState == "playing" then
 			lastPlayState = "lobby"
@@ -1364,7 +1150,6 @@ local function step()
 	end
 
 	if recording and mapKey() ~= recKey then stopRecording() end
-	if pendingReport and not isGameOver() then flushReport() end
 	if isGameOver() then
 		stopRecording()
 
@@ -1372,61 +1157,34 @@ local function step()
 
 		if cfg.autoDungeon and G.isDungeon then
 			local won = gameCall(function() return G.root.roundStats.health > 0 end)
-			action = (won and (dungeonFloor() or 0) < cfg.dungeonStop) and "next" or "lobby"
+			action = (won and (dungeonFloor() or 0) < cfg.dungeonStop) and "replay" or "lobby"
 		end
 
-		setOverlay("end", true)
-		local roundOver = roundOverGui()
-		local hold = false
-		if action == "next" and roundOver and roundOver.Visible and not findEndButton("next") then
-			-- chờ nút Next hiện ra tối đa 4 giây rồi mới đổi sang Replay
-			if not ended or os.clock() - endStart < 4 then hold = true else action = "replay" end
+		local roundOver = gameCall(function() return G.mainGui.MainFrames.RoundOver end)
+		if action == "next" and roundOver and roundOver.Visible and not (roundOver:FindFirstChild("Next") and roundOver.Next.Visible) then
+			action = "replay"
 		end
 		if action == "replay" and replaysExhausted() then action = "lobby" end
 		if not ended then
 			ended, endVoteAt, endStart, gameoverVotes = true, os.clock() + 1, os.clock(), nil
-			endTries = 0
 			cfg.stats.matches += 1
 			if gameCall(function() return G.root.roundStats.health > 0 end) then cfg.stats.wins += 1 end
 			save()
-			local info = {
-				won = gameCall(function() return G.root.roundStats.health > 0 end) == true,
-				title = matchTitle(),
-				started = runStart,
-			}
-			runStart, matchStartedAt = nil, nil
-			if cfg.trackRewards or (cfg.webhookEnabled and cfg.webhook ~= "") then
-				rewardsPending = true
-				task.spawn(function()
-					local ok, e = pcall(webhookMatchEnd, info)
-					rewardsPending = false
-					if not ok then warn("[ClaudeHUB Webhook]", e) end
-				end)
-			end
+			local act = action
+			task.delay(0.7, function()
+				if alive then webhookMatchEnd(END_NAMES[act] or act) end
+			end)
 		end
 
-		if END_VOTES[action] and not hold and not rewardsPending and os.clock() >= endVoteAt and not myEndVote()
+		if END_VOTES[action] and os.clock() >= endVoteAt and not myEndVote()
 			and (roundOver == nil or roundOver.Visible or os.clock() - endStart > 10) then
-			if pendingReport then
-				flushReport(END_NAMES[action]) -- gửi trước khi bấm để không mất tin khi chuyển map
-				task.wait(0.8)
-			end
 			fire(END_VOTES[action])
-			endTries += 1
-			-- lệnh chưa ăn thì bấm luôn nút thật trên màn hình
-			if endTries > 1 then
-				local b = findEndButton(action)
-				if b and b:IsA("GuiButton") then press(b.Activated) end
-			end
 			notify("Match over", "Voted: " .. END_NAMES[action])
-			endVoteAt = os.clock() + 2.5
+			endVoteAt = os.clock() + 5
 		end
-		-- không bấm tự động (Nothing / bạn tự bấm) thì vẫn gửi
-		if not rewardsPending and (not END_VOTES[action] or myEndVote() or os.clock() - endStart > 8) then flushReport(END_NAMES[action]) end
 		status = "Match over → " .. END_NAMES[action]
 		return
 	end
-	setOverlay("end", false)
 	if ended then
 
 		ended = false
@@ -1477,8 +1235,6 @@ if queue and not getgenv().TD_QUEUED then
 	pcall(queue, 'getgenv().ClaudeHubShown = true if isfile("td_macro.lua") then loadstring(readfile("td_macro.lua"))() else loadstring(game:HttpGet("https://raw.githubusercontent.com/thientranduc214-collab/utd/main/td_macro.lua"))() end')
 end
 
--- Luau chỉ cho 200 biến local mỗi hàm, nên phần giao diện nằm trong hàm riêng
-local function startUI()
 local C = {
 	panel = Color3.fromRGB(6, 10, 20), bg = Color3.fromRGB(19, 29, 54), side = Color3.fromRGB(10, 16, 32), card = Color3.fromRGB(13, 21, 40),
 	hover = Color3.fromRGB(30, 45, 80), line = Color3.fromRGB(42, 58, 96),
@@ -1502,21 +1258,17 @@ local function resolveFonts(name)
 end
 local FONT, BOLD, BLACK = resolveFonts(cfg.uiFont or "Gotham")
 
-local function applyFont(o)
-	if not (o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox")) then return end
-	-- nhớ độ đậm ban đầu để tắt "Chữ đậm" thì trở lại như cũ
-	local heavy = o:GetAttribute("Heavy")
-	if heavy == nil then
-		local ok, value = pcall(function() return o.FontFace.Weight.Value end)
-		heavy = ok and value >= 600
-		o:SetAttribute("Heavy", heavy)
-	end
-	o.Font = (cfg.uiBold or heavy) and BOLD or FONT
-end
-
 local function applyFontsTo(root)
 	if not root then return end
-	for _, o in ipairs(root:GetDescendants()) do applyFont(o) end
+	for _, o in ipairs(root:GetDescendants()) do
+		if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then
+			local f = o.Font
+			-- giữ bold nếu đang bold
+			local useBold = (f == Enum.Font.GothamBold or f == Enum.Font.SourceSansBold or f == Enum.Font.ArialBold
+				or f == Enum.Font.BuilderSansBold or f == Enum.Font.GothamBlack or f == Enum.Font.BuilderSansExtraBold)
+			o.Font = useBold and BOLD or FONT
+		end
+	end
 end
 
 local function new(class, props, parent)
@@ -1526,14 +1278,7 @@ local function new(class, props, parent)
 	return o
 end
 local function round(o, r) new("UICorner", { CornerRadius = UDim.new(0, r or 6) }, o) end
-local gradients = setmetatable({}, { __mode = "k" })
-local function outline(o, color)
-	local stroke = new("UIStroke", { Color = color or Color3.new(1, 1, 1), Transparency = color and 0 or 0.45, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
-	if not color then
-		gradients[new("UIGradient", { Rotation = 20, Color = ColorSequence.new(C.accent, C.accent2) }, stroke)] = true
-	end
-	return stroke
-end
+local function outline(o, color) return new("UIStroke", { Color = color or C.line, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o) end
 local function list(o, gap) return new("UIListLayout", { Padding = UDim.new(0, gap or 6), SortOrder = Enum.SortOrder.LayoutOrder }, o) end
 local function tween(o, p, t) TweenService:Create(o, TweenInfo.new(t or 0.16, Enum.EasingStyle.Quad), p):Play() end
 local function text(parent, props)
@@ -1548,31 +1293,12 @@ end
 
 local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
 for _, o in ipairs(guiParent:GetChildren()) do if o.Name == "TDMacro" then o:Destroy() end end
-local Library = loadstring(isfile("claude_ui.lua") and readfile("claude_ui.lua")
-	or game:HttpGet("https://raw.githubusercontent.com/thientranduc214-collab/utd/main/claude_ui.lua"))()
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/lib/eze_ui.lua"))()
 local window = Library:window({ name = "Claude HUB", badge = "C", discord = false })
-do
-	local reasons, hidByUs = {}, false
-	setOverlay = function(why, busy)
-		reasons[why] = busy or nil
-		local main = window.screen and window.screen:FindFirstChild("Window")
-		if not main then return end
-		if next(reasons) then
-			if cfg.autoHide and not hidByUs and main.Visible then
-				hidByUs = true
-				window.toggle_menu(false)
-			end
-		elseif hidByUs then
-			hidByUs = false
-			window.toggle_menu(true)
-		end
-	end
-end
-Library.on_theme(function()
-	C.accent, C.accent2 = Library.Theme.Accent, Library.Theme.Accent2
-	for g in pairs(gradients) do g.Color = ColorSequence.new(C.accent, C.accent2) end
-end)
 local screen = guiParent:FindFirstChild("MonolithUI")
+for _, d in ipairs(screen and screen:GetDescendants() or {}) do
+	if d:IsA("TextLabel") and d.Text == "EH" then d.Text = "C" end -- nút mở menu
+end
 
 local function addTab(name, _, order)
 	local icons = { Main = "lucide:home", Units = "lucide:users", Recording = "lucide:circle-dot", Cards = "lucide:layers", Dungeon = "lucide:swords", Settings = "lucide:settings" }
@@ -2047,18 +1773,20 @@ do
 		save()
 		notify("Stats reset", "")
 	end)
-	window.lookSection:Dropdown({ name = "Font chữ", items = { "Gotham", "SourceSans", "BuilderSans", "Arial" }, default = cfg.uiFont, NoSave = true, Callback = function(n)
-		cfg.uiFont = n
-		save()
-		FONT, BOLD, BLACK = resolveFonts(n)
-		applyFontsTo(guiParent:FindFirstChild("MonolithUI"))
-		notify("Font", "Đã đổi sang " .. n)
-	end })
-	window.lookSection:Toggle({ name = "Chữ đậm (Bold)", default = cfg.uiBold, NoSave = true, Callback = function(on)
-		cfg.uiBold = on
-		save()
-		applyFontsTo(guiParent:FindFirstChild("MonolithUI"))
-	end })
+	local ui = section(settingsPage, "Giao diện", 2)
+	hint(ui, "Cỡ UI, màu, blur và phím ẩn nằm ở tab UI Settings. Điện thoại tự fit; nút C để ẩn/hiện.")
+	segmented(ui, "Font chữ", "SourceSans / BuilderSans / Arial hỗ trợ tiếng Việt tốt.", "uiFont", {
+		{ "Gotham", "Gotham" },
+		{ "SourceSans", "SourceSans" },
+		{ "BuilderSans", "Builder" },
+		{ "Arial", "Arial" },
+	}, function()
+		FONT, BOLD, BLACK = resolveFonts(cfg.uiFont)
+		local root = guiParent:FindFirstChild("MonolithUI") or guiParent:FindFirstChild("TDMacro")
+		applyFontsTo(root)
+		applyFontsTo(screen)
+		notify("Font", "Đã đổi sang " .. tostring(cfg.uiFont))
+	end)
 	local card2 = section(settingsPage, "Script", 3)
 	hint(card2, "RightControl ẩn/hiện cửa sổ (đổi trong UI Settings). Replay/Next teleport sẽ tự reload macro.")
 	button(card2, "Tắt macro", "danger", function() getgenv().TD_UNLOAD() end)
@@ -2088,12 +1816,6 @@ do
 	bind(box:GetPropertyChangedSignal("Text"):Connect(function()
 		cfg.webhook = box.Text
 	end))
-	button(wh, "Test đọc Map Rewards (mở bảng trước)", "primary", function()
-		lastFullScan = -10
-		local items = readMapRewards()
-		notify("Map Rewards", items and table.concat(items, ", ") or "Không thấy bảng trên màn hình")
-		print("[ClaudeHUB Rewards]", items and table.concat(items, " | ") or "none")
-	end)
 	button(wh, "Test webhook", "primary", function()
 		cfg.webhook = box.Text:gsub("^%s+", ""):gsub("%s+$", "")
 		cfg.webhookEnabled = true
@@ -2114,88 +1836,6 @@ do
 			warn("[ClaudeHUB Webhook]", err)
 		end
 	end)
-end
-
--- áp font đã lưu cho toàn bộ menu, kể cả dòng tạo thêm sau này
-applyFontsTo(screen)
-if screen then bind(screen.DescendantAdded:Connect(applyFont)) end
-
--- ========== Phím Record + chỉ báo REC ==========
-local recGui
-do
-	for _, o in ipairs(guiParent:GetChildren()) do if o.Name == "ClaudeRec" then o:Destroy() end end
-	recGui = new("ScreenGui", { Name = "ClaudeRec", ResetOnSpawn = false, DisplayOrder = 1002, Enabled = false }, guiParent)
-	local tag = new("TextLabel", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(230, 26),
-		BackgroundColor3 = C.red, BackgroundTransparency = 0.15, TextColor3 = Color3.new(1, 1, 1), Font = BOLD, TextSize = 13, Text = "" }, recGui)
-	round(tag, 8)
-
-	window.controlsSection:Keybind({ name = "Phím Record", default = Enum.KeyCode[cfg.recordKey] or Enum.KeyCode.F8, NoSave = true, Callback = function(k)
-		cfg.recordKey = k.Name
-		save()
-	end })
-
-	bind(UIS.InputBegan:Connect(function(input, processed)
-		if processed or window._pickingKey or input.KeyCode.Name ~= cfg.recordKey then return end
-		if recording then stopRecording()
-		elseif inMatch() then startRecording()
-		else notify("Record", "Vào trận rồi mới record được") end
-	end))
-
-	task.spawn(function()
-		while alive do
-			recGui.Enabled = recording
-			if recording then tag.Text = string.format("● REC · %d bước · %s để dừng", #recSteps, cfg.recordKey) end
-			task.wait(0.5)
-		end
-	end)
-end
-
--- ========== Giảm lag ==========
-local Perf = {}
-do
-	local Lighting = game:GetService("Lighting")
-	local RunService = game:GetService("RunService")
-	local function strip(o)
-		if o.Name == "ClaudeBlur" then return end
-		if o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") or o:IsA("Smoke")
-			or o:IsA("Fire") or o:IsA("Sparkles") or o:IsA("PostEffect") then
-			o.Enabled = false
-		end
-	end
-	function Perf.boost()
-		if not cfg.fpsBoost then return end
-		pcall(function() Lighting.GlobalShadows = false end)
-		for _, root in ipairs({ workspace, Lighting }) do
-			for i, o in ipairs(root:GetDescendants()) do
-				if i % 500 == 0 then task.wait() end
-				pcall(strip, o)
-			end
-		end
-	end
-	function Perf.render() pcall(function() RunService:Set3dRenderingEnabled(not cfg.noRender) end) end
-	function Perf.cap()
-		if setfpscap then pcall(setfpscap, cfg.fpsCap > 0 and cfg.fpsCap or 999) end
-	end
-	bind(workspace.DescendantAdded:Connect(function(o) if cfg.fpsBoost then pcall(strip, o) end end))
-	task.spawn(Perf.boost)
-	if cfg.noRender then Perf.render() end
-	if cfg.fpsCap > 0 then Perf.cap() end
-end
-
-local afkL, rewardsL
-do
-	local tools = section(settingsPage, "Treo máy", 5)
-	afkL = infoRow(tools, "Anti AFK")
-	toggle(tools, "Tự ẩn menu khi chọn card / hết trận", "Menu tự hiện lại sau đó", "autoHide")
-	toggle(tools, "Tự vào lại khi mất kết nối", "Teleport về sảnh sau khi bị ngắt", "autoReconnect")
-	toggle(tools, "FPS Boost", "Tắt hiệu ứng và bóng; tắt đi thì cần vào lại game", "fpsBoost", Perf.boost)
-	toggle(tools, "Tắt hình 3D", "Màn hình không vẽ map, đỡ tốn máy khi treo", "noRender", Perf.render)
-	segmented(tools, "Giới hạn FPS", nil, "fpsCap", { { 0, "Không" }, { 60, "60" }, { 30, "30" }, { 15, "15" } }, Perf.cap)
-
-	local stats = section(settingsPage, "Phần thưởng đã nhặt", 6)
-	toggle(stats, "Thống kê phần thưởng", "Đọc bảng Map Rewards và cộng dồn", "trackRewards")
-	rewardsL = hint(stats, "Chưa có")
-	button(stats, "Xóa thống kê phần thưởng", "normal", function() cfg.rewardTotals = {} save() end)
 end
 
 if screen then
@@ -2233,16 +1873,6 @@ local function refresh()
 	renderSaved()
 	renderSteps()
 
-	afkL.Text = afk.last and string.format("OK · %d lần · %ds trước", afk.pulses, math.floor(os.clock() - afk.last)) or "Chưa gửi được"
-	local totals = {}
-	for name, n in pairs(cfg.rewardTotals) do table.insert(totals, string.format("%s: %d", name, n)) end
-	table.sort(totals)
-	rewardsL.Text = #totals > 0 and table.concat(totals, "\n") or "Chưa có"
-	-- dọn các connection của nút đã bị hủy
-	for i = #connections, 1, -1 do
-		if not connections[i].Connected then table.remove(connections, i) end
-	end
-
 	local t = math.floor(os.clock() - startTime)
 	runtimeL.Text = string.format("%d:%02d:%02d", t // 3600, t // 60 % 60, t % 60)
 	matchesL.Text = string.format("%d / %d", cfg.stats.wins, cfg.stats.matches)
@@ -2252,22 +1882,16 @@ end
 
 getgenv().TD_UNLOAD = function()
 	alive = false
-	pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
 	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
 	pcall(function() Library:Unload() end)
-	if recGui then recGui:Destroy() end
 	getgenv().TD_UNLOAD = nil
 end
 
 task.spawn(function()
 	while alive do
-		-- menu đang ẩn thì khỏi vẽ lại
-		local main = screen and screen:FindFirstChild("Window")
-		if not main or main.Visible then
-			local ok, e = pcall(refresh)
-			if not ok then getgenv().TD_LASTERR = "panel: " .. tostring(e) end
-		end
-		task.wait(1)
+		local ok, e = pcall(refresh)
+		if not ok then getgenv().TD_LASTERR = "panel: " .. tostring(e) end
+		task.wait(0.5)
 	end
 end)
 
@@ -2281,24 +1905,6 @@ task.spawn(function()
 			task.wait(1)
 		end
 		task.wait(0.3)
-	end
-end)
-
-task.spawn(function()
-	-- Bảng Map Rewards hiện trễ / ngoài lúc kết thúc trận thì gửi riêng
-	while alive do
-		if (cfg.trackRewards or cfg.webhookEnabled) and not rewardsPending and (not inMatch() or G.gameover == true) then
-			local items = readMapRewards()
-			if not items then
-				lastRewardSig = nil
-			elseif table.concat(items, "|") ~= lastRewardSig then
-				local final, sig = waitMapRewards(3)
-				if final and not rewardsPending and noteRewards(final, sig) then
-					sendWebhook("🎁 Map Rewards", "• " .. table.concat(final, "\n• "), 15844367)
-				end
-			end
-		end
-		task.wait(1.5)
 	end
 end)
 
@@ -2320,15 +1926,6 @@ task.spawn(function()
 				"**Session phút:** " .. tostring(math.floor((os.clock() - startTimeRef) / 60)),
 				"**Stats:** " .. string.format("%dW / %d", cfg.stats.wins or 0, cfg.stats.matches or 0),
 			}, "\n"), 15158332)
-		end
-		if (not okNet) and cfg.autoReconnect then
-			task.wait(8)
-			if alive then
-				pcall(function()
-					game:GetService("TeleportService"):Teleport(cfg.lobbyPlaceId or game.PlaceId, lp)
-				end)
-			end
-			task.wait(10)
 		end
 		task.wait(2)
 	end
@@ -2353,5 +1950,3 @@ task.spawn(function()
 end)
 
 notify("Claude HUB đã load", "RightControl để ẩn/hiện cửa sổ")
-end
-startUI()
