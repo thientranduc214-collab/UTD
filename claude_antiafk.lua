@@ -31,7 +31,7 @@ local lp = Players.LocalPlayer
 local CFG_FILE = "claude_antiafk_" .. lp.UserId .. ".json"
 local MARK_FILE = "claude_antiafk_rejoin_" .. lp.UserId .. ".json"
 local cfg = {
-	afk = true, rejoin = true, webhookOn = true, webhook = "", pingId = "",
+	afk = false, rejoin = false, webhookOn = false, webhook = "", pingId = "",
 	pulseMin = 10, reportMin = 10, lag = false, lagSuper = false, noRender = false, fpsCap = 0
 }
 pcall(function()
