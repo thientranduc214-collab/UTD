@@ -458,7 +458,7 @@ local function stop()
 end
 genv.ClaudeAFK = { stop = stop }
 
-local main = mk("Frame", { Position = UDim2.fromOffset(20, 120), Size = UDim2.fromOffset(270, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = BG, BorderSizePixel = 0 }, gui)
+local main = mk("Frame", { Position = UDim2.fromOffset(20, 60), Size = UDim2.fromOffset(270, 300), BackgroundColor3 = BG, BorderSizePixel = 0 }, gui)
 corner(main, 10)
 mk("UIStroke", { Color = ACCENT, Transparency = 0.5, Thickness = 1 }, main)
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, main)
@@ -474,12 +474,39 @@ local function barButton(text, x, cb)
 	return b
 end
 
-local body = mk("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2 }, main)
+local body = mk("ScrollingFrame", {
+	Size = UDim2.new(1, 0, 0, 200), BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = 2,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+	ScrollBarThickness = 4, ScrollBarImageColor3 = ACCENT, ElasticBehavior = Enum.ElasticBehavior.Never,
+}, main)
 mk("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, body)
-mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, body)
+local bodyLayout = mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, body)
 
 barButton("✕", -4, stop)
-barButton("—", -28, function() body.Visible = not body.Visible end)
+-- vừa màn hình: điện thoại thì cuộn được, không tràn ra ngoài
+local touch = UIS.TouchEnabled and not UIS.KeyboardEnabled
+local ROW = touch and 36 or 26
+local function fit()
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(800, 600)
+	local w = math.min(touch and 300 or 270, vp.X - 16)
+	local h = 30
+	if body.Visible then
+		local content = bodyLayout.AbsoluteContentSize.Y + 18
+		local bodyH = math.min(content, math.max(110, vp.Y * 0.85 - 40))
+		body.Size = UDim2.new(1, 0, 0, bodyH)
+		h = 30 + bodyH
+	end
+	main.Size = UDim2.fromOffset(w, h)
+	local p = main.Position
+	main.Position = UDim2.fromOffset(clamp(p.X.Offset, 4, math.max(4, vp.X - w - 4)), clamp(p.Y.Offset, 4, math.max(4, vp.Y - h - 4)))
+end
+bind(bodyLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(fit))
+pcall(function() bind(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fit)) end)
+barButton("—", -28, function()
+	body.Visible = not body.Visible
+	fit()
+end)
 
 -- kéo thả
 do
@@ -512,7 +539,7 @@ local order = 2
 local function nextOrder() order += 1 return order end
 
 local function toggle(text, key, onChange)
-	local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, body)
+	local row = mk("Frame", { Size = UDim2.new(1, 0, 0, ROW), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, body)
 	local l = label(row, text, 13, TEXT, false)
 	l.Size = UDim2.new(1, -50, 1, 0)
 	local sw = mk("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(38, 20), Text = "", AutoButtonColor = false }, row)
@@ -533,10 +560,10 @@ local function toggle(text, key, onChange)
 end
 
 local function numeric(text, key, lo, hi, onChange)
-	local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, body)
+	local row = mk("Frame", { Size = UDim2.new(1, 0, 0, ROW), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, body)
 	local l = label(row, text, 13, TEXT, false)
 	l.Size = UDim2.new(1, -70, 1, 0)
-	local tb = mk("TextBox", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(60, 24), BackgroundColor3 = PANEL, Text = tostring(cfg[key]), TextColor3 = TEXT, TextSize = 13, Font = Enum.Font.Gotham, ClearTextOnFocus = false }, row)
+	local tb = mk("TextBox", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(64, ROW - 2), BackgroundColor3 = PANEL, Text = tostring(cfg[key]), TextColor3 = TEXT, TextSize = 13, Font = Enum.Font.Gotham, ClearTextOnFocus = false }, row)
 	corner(tb, 6)
 	bind(tb.FocusLost:Connect(function()
 		local n = tonumber(tb.Text)
@@ -549,10 +576,10 @@ end
 
 local function mask(s) return s == "" and "" or ("••••" .. s:sub(-6)) end
 local function stacked(text, key, placeholder, secret, normalize)
-	local holder = mk("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, body)
+	local holder = mk("Frame", { Size = UDim2.new(1, 0, 0, ROW + 18), BackgroundTransparency = 1, LayoutOrder = nextOrder() }, body)
 	local l = label(holder, text, 11, MUTED, false)
 	l.Size = UDim2.new(1, 0, 0, 14)
-	local tb = mk("TextBox", { Position = UDim2.fromOffset(0, 16), Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = PANEL, Text = "", PlaceholderText = placeholder, PlaceholderColor3 = MUTED, TextColor3 = TEXT, TextSize = 12, Font = Enum.Font.Gotham, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, holder)
+	local tb = mk("TextBox", { Position = UDim2.fromOffset(0, 16), Size = UDim2.new(1, 0, 0, ROW), BackgroundColor3 = PANEL, Text = "", PlaceholderText = placeholder, PlaceholderColor3 = MUTED, TextColor3 = TEXT, TextSize = 12, Font = Enum.Font.Gotham, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd }, holder)
 	corner(tb, 6)
 	mk("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, tb)
 	local function show() tb.Text = secret and mask(cfg[key]) or cfg[key] end
@@ -573,7 +600,7 @@ toggle("Fix lag (tắt hiệu ứng, bóng, texture)", "lag", function(on) if on
 toggle("Tắt hình 3D (màn hình đen, đỡ nhất)", "noRender", applyRender)
 numeric("Giới hạn FPS (0 = không)", "fpsCap", 0, 240, applyFps)
 
-local superBtn = mk("TextButton", { Size = UDim2.new(1, 0, 0, 28), Text = "", TextColor3 = Color3.new(1, 1, 1), TextSize = 12, Font = Enum.Font.GothamBold, LayoutOrder = nextOrder() }, body)
+local superBtn = mk("TextButton", { Size = UDim2.new(1, 0, 0, ROW + 4), Text = "", TextColor3 = Color3.new(1, 1, 1), TextSize = 12, Font = Enum.Font.GothamBold, LayoutOrder = nextOrder() }, body)
 corner(superBtn, 6)
 local superConfirm = 0
 local function renderSuper()
@@ -609,7 +636,7 @@ stacked("Ping khi disconnect: @all, @here, ID, &IDrole", "pingId", "@all  hoặc
 	if parsePing(v) then return v end
 end)
 
-local testBtn = mk("TextButton", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = ACCENT, Text = "Gửi test webhook (có ping)", TextColor3 = Color3.new(1, 1, 1), TextSize = 13, Font = Enum.Font.GothamBold, AutoButtonColor = true, LayoutOrder = nextOrder() }, body)
+local testBtn = mk("TextButton", { Size = UDim2.new(1, 0, 0, ROW + 4), BackgroundColor3 = ACCENT, Text = "Gửi test webhook (có ping)", TextColor3 = Color3.new(1, 1, 1), TextSize = 13, Font = Enum.Font.GothamBold, AutoButtonColor = true, LayoutOrder = nextOrder() }, body)
 corner(testBtn, 6)
 local testing = false
 bind(testBtn.Activated:Connect(function()
@@ -625,8 +652,8 @@ bind(testBtn.Activated:Connect(function()
 	end)
 end))
 
-local hint = label(body, "RightCtrl: ẩn/hiện · kéo thanh trên để di chuyển", 10, MUTED, false)
-hint.Size, hint.LayoutOrder = UDim2.new(1, 0, 0, 12), nextOrder()
+local hint = label(body, touch and "Kéo thanh trên để di chuyển · bấm — để thu gọn · vuốt để cuộn" or "RightCtrl: ẩn/hiện · kéo thanh trên để di chuyển", 10, MUTED, false)
+hint.Size, hint.LayoutOrder, hint.TextWrapped = UDim2.new(1, 0, 0, touch and 26 or 12), nextOrder(), true
 
 local function refreshUI()
 	if disconnected then
@@ -650,6 +677,8 @@ local function refreshUI()
 	if not rawRequest then table.insert(lines, "⚠ Executor không hỗ trợ request: webhook không gửi được") end
 	infoLbl.Text = table.concat(lines, "\n")
 end
+
+fit()
 
 -- ================= Áp dụng giảm lag đã lưu =================
 applyRender()
