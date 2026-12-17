@@ -35,7 +35,7 @@ frame.Parent = gui
 Instance.new("UICorner", frame)
 
 local bar = Instance.new("TextLabel")
-bar.Size = UDim2.new(1, -28, 0, 24)
+bar.Size = UDim2.new(1, -56, 0, 24)
 bar.BackgroundTransparency = 1
 bar.Text = "  Mission counter"
 bar.TextXAlignment = Enum.TextXAlignment.Left
@@ -43,6 +43,16 @@ bar.TextColor3 = Color3.new(1, 1, 1)
 bar.Font = Enum.Font.GothamBold
 bar.TextSize = 12
 bar.Parent = frame
+
+local play = Instance.new("TextButton")
+play.Size = UDim2.fromOffset(24, 24)
+play.Position = UDim2.new(1, -52, 0, 0)
+play.BackgroundTransparency = 1
+play.Text = "||"
+play.TextColor3 = Color3.fromRGB(120, 230, 150)
+play.Font = Enum.Font.GothamBold
+play.TextSize = 14
+play.Parent = frame
 
 local mini = Instance.new("TextButton")
 mini.Size = UDim2.fromOffset(24, 24)
@@ -72,13 +82,22 @@ mini.Activated:Connect(function()
 	mini.Text = minimized and "+" or "-"
 end)
 
-local startTime = os.clock()
+local enabled = true -- true = dang chay, false = tam dung
+local elapsed, lastTick = 0, os.clock() -- thoi gian chi tinh luc dang chay
+
 local function refresh()
-	local t = math.floor(os.clock() - startTime)
+	local t = math.floor(elapsed)
 	label.Text = ("Tong: %d\nWon: %d  Lost: %d\nThoi gian: %02d:%02d:%02d"):format(
 		count.total, count.won, count.lost, t // 3600, t % 3600 // 60, t % 60)
 end
 refresh()
+
+play.Activated:Connect(function()
+	enabled = not enabled
+	play.Text = enabled and "||" or "\226\150\182" -- "||" = dang chay, tam giac = dang dung
+	play.TextColor3 = enabled and Color3.fromRGB(120, 230, 150) or Color3.fromRGB(240, 200, 90)
+	bar.Text = enabled and "  Mission counter" or "  Tam dung"
+end)
 
 -- doc man hinh
 local function text(d)
@@ -143,6 +162,9 @@ end
 local running = true
 task.spawn(function()
 	while running do
+		local now = os.clock()
+		if enabled then elapsed += now - lastTick end
+		lastTick = now
 		refresh()
 		task.wait(1)
 	end
@@ -154,6 +176,10 @@ local CLICK_DELAY = 0.3 -- giay giua 2 lan bam Replay (tang len neu muon cham ho
 local title, replay, pending
 task.spawn(function()
 	while running do
+		if not enabled then
+			task.wait(0.2)
+			continue
+		end
 		if title and title.Parent and visible(title) then
 			if pending then
 				local r = readResult(title)
