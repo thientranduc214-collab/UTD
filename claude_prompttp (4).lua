@@ -3,7 +3,7 @@
 --   1) Time Machine  - Escape
 --   2) Zero Button   - Activate
 --   3) Ultimate Fused Warrior - Pay 10000 Yen
--- Toi noi thi tu bam prompt (bat/tat tung cai). Thay bang "Mission Results" thi tu bam Next.
+-- Toi noi thi tu bam prompt (bat/tat tung cai). Thay bang "Mission Results" thi tu bam Next; khong co Next thi bam Replay.
 -- Dem Won/Lost, thoi gian chay script, anti-afk.
 
 local genv = (getgenv and getgenv()) or _G
@@ -37,6 +37,7 @@ local CFG = {
 	fusedTries = 5,   -- toi da bao nhieu lan thu cho Fused Warrior (tranh tra tien lap lai)
 	fusedWait = 1.5,  -- giay cho xem prompt da xong chua
 	autoNext = true,
+	autoReplay = true, -- khong co nut Next thi bam Replay
 	nextDelay = 1.5,  -- giay cho sau khi bang hien truoc khi bam Next
 	vimFallback = false,
 	afk = true,
@@ -259,13 +260,14 @@ local function visible(o)
 	return false
 end
 
-local titles, nextLabels = {}, {}
+local titles, nextLabels, replayLabels = {}, {}, {}
 local function watchGui(o)
 	if o:IsA("TextLabel") or o:IsA("TextButton") then
 		local function chk()
 			local t = string.lower(clean(o))
 			titles[o] = (t == "mission results") or nil
 			nextLabels[o] = (t == "next") or nil
+			replayLabels[o] = (t:find("^replay") ~= nil) or nil
 		end
 		chk()
 		on(o:GetPropertyChangedSignal("Text"), chk)
@@ -281,7 +283,7 @@ task.spawn(function()
 	end
 end)
 on(pg.DescendantAdded, watchGui)
-on(pg.DescendantRemoving, function(o) titles[o] = nil nextLabels[o] = nil end)
+on(pg.DescendantRemoving, function(o) titles[o] = nil nextLabels[o] = nil replayLabels[o] = nil end)
 
 local function shownTitle()
 	for lab in pairs(titles) do
@@ -323,9 +325,9 @@ local function clickButton(btn)
 	return fired
 end
 
-local function findNextButton(board)
+local function findButtonIn(board, labels)
 	local gui = board:FindFirstAncestorOfClass("ScreenGui")
-	for lab in pairs(nextLabels) do
+	for lab in pairs(labels) do
 		if lab.Parent and visible(lab) and (not gui or lab:IsDescendantOf(gui)) then
 			local o = lab
 			for _ = 1, 4 do
@@ -376,19 +378,24 @@ task.spawn(function()
 			saveCount()
 		elseif lab then
 			-- bang van con: bam Next sau nextDelay, thu lai moi 1.5s toi da 8 lan
-			if CFG.autoNext and os.clock() - boardSince >= CFG.nextDelay and nextTries < 8
+			if (CFG.autoNext or CFG.autoReplay) and os.clock() - boardSince >= CFG.nextDelay and nextTries < 8
 				and os.clock() - boardSince >= CFG.nextDelay + nextTries * 1.5 then
 				nextTries += 1
-				local btn = findNextButton(lab)
+				-- uu tien Next, khong co Next thi moi bam Replay
+				local btn, which
+				if CFG.autoNext then btn, which = findButtonIn(lab, nextLabels), "Next" end
+				if not btn and CFG.autoReplay then
+					btn, which = findButtonIn(lab, replayLabels), "Replay"
+				end
 				if btn then
 					local ok = clickButton(btn)
-					if ok and not nextCounted then
+					if ok and which == "Next" and not nextCounted then
 						nextCounted = true
 						count.nexts += 1
 						saveCount()
 					end
 					if not ok and CFG.vimFallback then vimClick(btn) end
-					msg = "bam Next (lan " .. nextTries .. ")"
+					msg = "bam " .. which .. " (lan " .. nextTries .. ")"
 				end
 			end
 		else
@@ -481,6 +488,7 @@ g4:AddLabel("Fused Warrior: Pay 10000 Yen - bam xong ve cho cu, chua xong thi th
 
 local g5 = tab:AddLeftGroupbox("Mission Results")
 g5:AddToggle("mr_next", { Text = "Tu bam Next", Default = CFG.autoNext, Callback = function(v) CFG.autoNext = v end })
+g5:AddToggle("mr_replay", { Text = "Khong co Next thi bam Replay", Default = CFG.autoReplay, Callback = function(v) CFG.autoReplay = v end })
 g5:AddSlider("mr_delay", {
 	Text = "Cho truoc khi bam Next", Default = CFG.nextDelay, Min = 0, Max = 10, Rounding = 1, Suffix = "s",
 	Callback = function(v) CFG.nextDelay = v end,
