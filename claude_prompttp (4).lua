@@ -33,9 +33,10 @@ local CFG = {
 	near = 8,        -- da o gan hon (stud) thi khong dich chuyen
 	height = 3,
 	press = { time = true, zero = true, fused = true },  -- tu bam sau khi toi
-	pressDelay = 0.15,
+	pressDelay = 0.05,
 	fusedTries = 5,   -- toi da bao nhieu lan thu cho Fused Warrior (tranh tra tien lap lai)
-	retries = 3,      -- Time Machine / Zero Button: so lan thu lai neu chua bam duoc
+	retries = 20,     -- Time Machine / Zero Button: so lan thu lai toi da neu chua bam duoc
+	maxTime = 30,     -- ...va toi da bao nhieu giay
 	fusedWait = 1.5,  -- giay cho xem prompt da xong chua
 	autoNext = true,
 	autoReplay = true, -- khong co nut Next thi bam Replay
@@ -210,7 +211,8 @@ local function simpleSession(id)
 	local origin = myPos()
 	local ok = false
 	local tries = 0
-	while running and not ok and tries < CFG.retries do
+	local t0 = os.clock()
+	while running and not ok and tries < CFG.retries and os.clock() - t0 < CFG.maxTime do
 		tries += 1
 		local p, pos = nearestOf(id)
 		if p and teleport(pos) then
@@ -221,9 +223,8 @@ local function simpleSession(id)
 			if near and pressPrompt(p) then ok = true end
 		end
 		msg = string.format("%s: lan %d/%d %s", id, tries, CFG.retries, ok and "da bam" or "chua bam duoc")
-		if not ok then task.wait(0.5) end
+		if not ok then task.wait(0.2) end
 	end
-	if ok then task.wait(0.3) end   -- cho lenh bam kip ghi nhan roi moi ve
 	if origin then teleport(origin, true) end
 	msg = ok and ("da bam " .. id .. ", da ve cho cu") or ("het so lan thu: " .. id .. ", da ve cho cu")
 	busy = false
@@ -506,7 +507,7 @@ for _, t in ipairs(TARGETS) do
 	})
 end
 g4:AddSlider("pp_retries", {
-	Text = "Time/Zero: so lan thu lai", Default = CFG.retries, Min = 1, Max = 10, Rounding = 0,
+	Text = "Time/Zero: so lan thu lai", Default = CFG.retries, Min = 1, Max = 50, Rounding = 0,
 	Callback = function(v) CFG.retries = v end,
 })
 g4:AddSlider("pp_tries", {
