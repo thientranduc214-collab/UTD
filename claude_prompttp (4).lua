@@ -172,21 +172,22 @@ end
 local lastFusedAt = 0
 local busy = false   -- dang chay phien Fused Warrior
 -- Fused Warrior: luu cho cu -> toi -> bam -> xong thi ve cho cu; chua xong thi toi lai bam tiep
-local function fusedSession(p0)
+local function promptSession(id, maxTries)
 	if busy then return end
 	busy = true
 	local origin = myPos()
 	local done = false
 	local tries = 0
-	while running and not done and tries < CFG.fusedTries do
+	local t0 = os.clock()
+	while running and not done and tries < maxTries and os.clock() - t0 < CFG.maxTime do
 		tries += 1
-		local p, pos = nearestOf("fused")
+		local p, pos = nearestOf(id)
 		if not p then
 			-- prompt bien mat: coi nhu da xong (hoac chua tai)
 			done = tries > 1
 			break
 		end
-		msg = string.format("Fused: lan %d/%d - dich chuyen + bam", tries, CFG.fusedTries)
+		msg = string.format("%s: lan %d/%d - dich chuyen + bam", id, tries, maxTries)
 		teleport(pos)
 		task.wait(CFG.pressDelay)
 		pressPrompt(p)
@@ -194,39 +195,12 @@ local function fusedSession(p0)
 		local t0 = os.clock()
 		while os.clock() - t0 < CFG.fusedWait do
 			task.wait(0.1)
-			if not p.Parent or p.Enabled == false or classify(p) ~= "fused" then done = true break end
+			if not p.Parent or p.Enabled == false or classify(p) ~= id then done = true break end
 		end
 	end
 	if origin then teleport(origin, true) end
-	msg = done and "Fused: xong, da ve cho cu" or "Fused: het so lan thu, da ve cho cu"
+	msg = done and (id .. ": xong, da ve cho cu") or (id .. ": het so lan thu, da ve cho cu")
 	lastFusedAt = os.clock()
-	busy = false
-end
-
--- Time Machine / Zero Button: dich chuyen + bam; chua bam duoc (khong thay prompt, dich chuyen hut,
--- con xa prompt, hoac bam loi) thi dich chuyen lai thu tiep, toi da CFG.retries lan. Xong thi ve cho cu.
-local function simpleSession(id)
-	if busy then return end
-	busy = true
-	local origin = myPos()
-	local ok = false
-	local tries = 0
-	local t0 = os.clock()
-	while running and not ok and tries < CFG.retries and os.clock() - t0 < CFG.maxTime do
-		tries += 1
-		local p, pos = nearestOf(id)
-		if p and teleport(pos) then
-			task.wait(CFG.pressDelay)
-			local me = myPos()
-			local maxd = (p.MaxActivationDistance or 10) + 3
-			local near = me and p.Parent and promptPos(p) and (promptPos(p) - me).Magnitude <= maxd + CFG.height
-			if near and pressPrompt(p) then ok = true end
-		end
-		msg = string.format("%s: lan %d/%d %s", id, tries, CFG.retries, ok and "da bam" or "chua bam duoc")
-		if not ok then task.wait(0.2) end
-	end
-	if origin then teleport(origin, true) end
-	msg = ok and ("da bam " .. id .. ", da ve cho cu") or ("het so lan thu: " .. id .. ", da ve cho cu")
 	busy = false
 end
 
@@ -240,14 +214,9 @@ local function goTarget(id, force)
 		if lastAt[p] and os.clock() - lastAt[p] < CFG.again then return false end
 	end
 	if busy then return false end
-	if id == "fused" and CFG.press.fused then
-		lastAt[p] = os.clock()
-		task.spawn(fusedSession, p)
-		return true
-	end
 	if CFG.press[id] then
 		lastAt[p] = os.clock()
-		task.spawn(simpleSession, id)
+		task.spawn(promptSession, id, id == "fused" and CFG.fusedTries or CFG.retries)
 		return true
 	end
 	if teleport(pos) then
@@ -733,6 +702,86 @@ task.spawn(function()
 	end
 end)
 
+-- ===================== xoa hieu ung (giu map) =====================
+-- Tat lua/aura/anh sang/suong/may/mua/bloom... Khong dung toi Part, mesh, texture cua map.
+local FX = { on = false }
+local fxOff = {}     -- instance -> gia tri cu (de khoi phuc)
+local fxCount = 0
+local fxGen = 0
+local fxApply, fxRestore
+do
+	local LIGHTING = game:GetService("Lighting")
+	local TOGGLE = {  -- class co thuoc tinh Enabled
+		ParticleEmitter = true, Trail = true, Beam = true, Fire = true, Smoke = true, Sparkles = true,
+		PointLight = true, SpotLight = true, SurfaceLight = true, Highlight = true,
+		BloomEffect = true, BlurEffect = true, ColorCorrectionEffect = true, SunRaysEffect = true, DepthOfFieldEffect = true,
+	}
+	local function kill(o)
+		if TOGGLE[o.ClassName] then
+			local ok, cur = pcall(function() return o.Enabled end)
+			if ok and cur ~= false then
+				fxOff[o] = true
+				pcall(function() o.Enabled = false end)
+				fxCount += 1
+			end
+		elseif o:IsA("Explosion") then
+			pcall(function() o.Visible = false end)
+		elseif o:IsA("Atmosphere") then
+			if not fxOff[o] then
+				fxOff[o] = { o.Density, o.Haze, o.Glare }
+				pcall(function() o.Density, o.Haze, o.Glare = 0, 0, 0 end)
+				fxCount += 1
+			end
+		elseif o:IsA("Clouds") then
+			if not fxOff[o] then
+				fxOff[o] = { o.Enabled }
+				pcall(function() o.Enabled = false end)
+				fxCount += 1
+			end
+		end
+	end
+	local fogSaved
+	function fxApply()
+		fxGen += 1
+		local my = fxGen
+		-- suong / bong do
+		if not fogSaved then fogSaved = { LIGHTING.FogEnd, LIGHTING.FogStart, LIGHTING.GlobalShadows } end
+		pcall(function() LIGHTING.FogEnd, LIGHTING.FogStart, LIGHTING.GlobalShadows = 9e9, 9e9, false end)
+		task.spawn(function()
+			local n = 0
+			local function sweep(root)
+				for _, d in ipairs(root:GetDescendants()) do
+					if fxGen ~= my or not FX.on or not running then return end
+					kill(d)
+					n += 1
+					if n % 300 == 0 then task.wait() end   -- chia nho, khong giat
+				end
+			end
+			sweep(LIGHTING)
+			sweep(workspace)
+		end)
+	end
+	function fxRestore()
+		fxGen += 1
+		for o, v in pairs(fxOff) do
+			pcall(function()
+				if o:IsA("Atmosphere") then o.Density, o.Haze, o.Glare = v[1], v[2], v[3]
+				elseif o:IsA("Clouds") then o.Enabled = v[1]
+				elseif TOGGLE[o.ClassName] then o.Enabled = true end
+			end)
+		end
+		fxOff = {}
+		fxCount = 0
+		if fogSaved then
+			pcall(function() LIGHTING.FogEnd, LIGHTING.FogStart, LIGHTING.GlobalShadows = fogSaved[1], fogSaved[2], fogSaved[3] end)
+			fogSaved = nil
+		end
+	end
+	-- vat moi sinh ra (skill, aura, mua...) cung bi tat ngay
+	on(workspace.DescendantAdded, function(d) if FX.on then kill(d) end end)
+	on(LIGHTING.DescendantAdded, function(d) if FX.on then kill(d) end end)
+end
+
 -- ===================== anti afk =====================
 local function afkPulse()
 	pcall(function()
@@ -854,6 +903,26 @@ task.spawn(function()
 			statLbl:SetText(string.format("Chay script: %02d:%02d:%02d\nTong bang: %d\nWON: %d   LOST: %d\nDa Next: %d lan\nLan cuoi: %s",
 				up // 3600, up % 3600 // 60, up % 60, count.total, count.won, count.lost, count.nexts, lastResult))
 		end)
+		task.wait(1)
+	end
+end)
+
+-- tab Hieu ung
+local tabFx = Window:AddTab("Hieu ung")
+local f1 = tabFx:AddLeftGroupbox("Xoa hieu ung")
+f1:AddToggle("fx_on", {
+	Text = "Xoa het hieu ung (giu map)", Default = FX.on,
+	Callback = function(v)
+		FX.on = v
+		if v then fxApply() else fxRestore() end
+	end,
+})
+f1:AddLabel("Tat: lua, aura, hat, trail, beam, anh sang, highlight, bloom/blur/sunrays, atmosphere, may, suong, bong do. Map (Part, mesh, texture) giu nguyen. Tat cong tac se khoi phuc.", true)
+f1:AddButton({ Text = "Quet lai ngay", Func = function() if FX.on then fxApply() end end })
+local fxLbl = f1:AddLabel("...", true)
+task.spawn(function()
+	while running and not Library.Unloaded do
+		pcall(function() fxLbl:SetText("Da tat: " .. fxCount .. " hieu ung") end)
 		task.wait(1)
 	end
 end)
