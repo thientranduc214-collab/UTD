@@ -35,6 +35,7 @@ local CFG = {
 	press = { time = true, zero = true, fused = true },  -- tu bam sau khi toi
 	pressDelay = 0.15,
 	fusedTries = 5,   -- toi da bao nhieu lan thu cho Fused Warrior (tranh tra tien lap lai)
+	retries = 3,      -- Time Machine / Zero Button: so lan thu lai neu chua bam duoc
 	fusedWait = 1.5,  -- giay cho xem prompt da xong chua
 	autoNext = true,
 	autoReplay = true, -- khong co nut Next thi bam Replay
@@ -201,6 +202,30 @@ local function fusedSession(p0)
 	busy = false
 end
 
+-- Time Machine / Zero Button: dich chuyen + bam; chua bam duoc (khong thay prompt, dich chuyen hut,
+-- con xa prompt, hoac bam loi) thi dich chuyen lai thu tiep, toi da CFG.retries lan. Khong ve cho cu.
+local function simpleSession(id)
+	if busy then return end
+	busy = true
+	local ok = false
+	local tries = 0
+	while running and not ok and tries < CFG.retries do
+		tries += 1
+		local p, pos = nearestOf(id)
+		if p and teleport(pos) then
+			task.wait(CFG.pressDelay)
+			local me = myPos()
+			local maxd = (p.MaxActivationDistance or 10) + 3
+			local near = me and p.Parent and promptPos(p) and (promptPos(p) - me).Magnitude <= maxd + CFG.height
+			if near and pressPrompt(p) then ok = true end
+		end
+		msg = string.format("%s: lan %d/%d %s", id, tries, CFG.retries, ok and "da bam" or "chua bam duoc")
+		if not ok then task.wait(0.5) end
+	end
+	msg = ok and ("da toi + bam: " .. id) or ("het so lan thu: " .. id)
+	busy = false
+end
+
 local lastAt = {}   -- prompt -> thoi diem dich chuyen
 
 local function goTarget(id, force)
@@ -216,17 +241,14 @@ local function goTarget(id, force)
 		task.spawn(fusedSession, p)
 		return true
 	end
+	if CFG.press[id] then
+		lastAt[p] = os.clock()
+		task.spawn(simpleSession, id)
+		return true
+	end
 	if teleport(pos) then
 		lastAt[p] = os.clock()
 		msg = "da toi: " .. id
-		if CFG.press[id] then
-			task.delay(CFG.pressDelay, function()
-				if running and p.Parent then
-					pressPrompt(p)
-					msg = "da toi + bam: " .. id
-				end
-			end)
-		end
 		return true
 	end
 	return false
@@ -480,6 +502,10 @@ for _, t in ipairs(TARGETS) do
 		Callback = function(v) CFG.press[t.id] = v end,
 	})
 end
+g4:AddSlider("pp_retries", {
+	Text = "Time/Zero: so lan thu lai", Default = CFG.retries, Min = 1, Max = 10, Rounding = 0,
+	Callback = function(v) CFG.retries = v end,
+})
 g4:AddSlider("pp_tries", {
 	Text = "Fused: so lan thu toi da", Default = CFG.fusedTries, Min = 1, Max = 20, Rounding = 0,
 	Callback = function(v) CFG.fusedTries = v end,
