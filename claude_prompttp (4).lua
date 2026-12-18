@@ -203,10 +203,11 @@ local function fusedSession(p0)
 end
 
 -- Time Machine / Zero Button: dich chuyen + bam; chua bam duoc (khong thay prompt, dich chuyen hut,
--- con xa prompt, hoac bam loi) thi dich chuyen lai thu tiep, toi da CFG.retries lan. Khong ve cho cu.
+-- con xa prompt, hoac bam loi) thi dich chuyen lai thu tiep, toi da CFG.retries lan. Xong thi ve cho cu.
 local function simpleSession(id)
 	if busy then return end
 	busy = true
+	local origin = myPos()
 	local ok = false
 	local tries = 0
 	while running and not ok and tries < CFG.retries do
@@ -222,7 +223,9 @@ local function simpleSession(id)
 		msg = string.format("%s: lan %d/%d %s", id, tries, CFG.retries, ok and "da bam" or "chua bam duoc")
 		if not ok then task.wait(0.5) end
 	end
-	msg = ok and ("da toi + bam: " .. id) or ("het so lan thu: " .. id)
+	if ok then task.wait(0.3) end   -- cho lenh bam kip ghi nhan roi moi ve
+	if origin then teleport(origin, true) end
+	msg = ok and ("da bam " .. id .. ", da ve cho cu") or ("het so lan thu: " .. id .. ", da ve cho cu")
 	busy = false
 end
 
