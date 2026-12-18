@@ -387,6 +387,308 @@ local function vimClick(obj)
 	end)
 end
 
+-- ===================== webhook Mission Results =====================
+-- URL webhook nhap trong UI va luu o may (claude_prompttp_wh.json). KHONG ghi cung trong script.
+local WH = { url = "", on = false, tooltip = true }
+local WHFILE, ITEMFILE = "claude_prompttp_wh.json", "claude_prompttp_items.json"
+local ITEMS = {}   -- asset id anh -> ten mon (tu hoc)
+pcall(function()
+	if isfile and isfile(WHFILE) then
+		local t = HttpService:JSONDecode(readfile(WHFILE))
+		WH.url, WH.on = tostring(t.url or ""), t.on and true or false
+		if t.tooltip ~= nil then WH.tooltip = t.tooltip and true or false end
+	end
+	if isfile and isfile(ITEMFILE) then ITEMS = HttpService:JSONDecode(readfile(ITEMFILE)) end
+end)
+local function saveWH() pcall(function() if writefile then writefile(WHFILE, HttpService:JSONEncode(WH)) end end) end
+local function saveItems() pcall(function() if writefile then writefile(ITEMFILE, HttpService:JSONEncode(ITEMS)) end end) end
+
+local whBusy = false
+local whStatus = "chua gui"
+local sendWebhook, dumpRewards
+
+do
+	local KEYS = {
+		{ "total damage", "Total Damage" }, { "waves cleared", "Waves Cleared" }, { "units placed", "Units Placed" },
+		{ "difficulty", "Difficulty" }, { "play time", "Play Time" }, { "act", "Act" },
+	}
+	local RESULT_WORDS = { won = "Won", win = "Won", victory = "Won", lost = "Lost", lose = "Lost", defeat = "Lost", defeated = "Lost", failed = "Lost" }
+	local GENERIC = { frame = true, template = true, item = true, itemframe = true, reward = true, holder = true, button = true, icon = true, image = true, container = true, slot = true, card = true }
+	local function isAmount(t) return t:match("^[xX]%s?%d[%d%.,]*[kKmMbB]?$") ~= nil end
+
+	-- ---- HTTP ----
+	local function httpRequest(opts)
+		local fns = {}
+		local function push(f) if type(f) == "function" then table.insert(fns, f) end end
+		pcall(function() push(syn and syn.request) end)
+		pcall(function() push(http and http.request) end)
+		pcall(function() push(fluxus and fluxus.request) end)
+		pcall(function() push(Fluxus and Fluxus.request) end)
+		for _, n in ipairs({ "request", "http_request", "httprequest", "HttpRequest" }) do
+			pcall(function() push((getgenv and getgenv()[n]) or _G[n]) end)
+		end
+		local lastErr
+		for _, fn in ipairs(fns) do
+			local ok, res = pcall(fn, opts)
+			if ok and res then return true, res end
+			lastErr = tostring(res)
+		end
+		local ok, res = pcall(function()
+			return HttpService:RequestAsync({ Url = opts.Url, Method = opts.Method, Headers = opts.Headers, Body = opts.Body })
+		end)
+		if ok and res then return true, res end
+		if #fns == 0 then return false, "executor khong co ham request" end
+		return false, lastErr or tostring(res)
+	end
+	local function isDiscordUrl(u)
+		u = string.lower(u or "")
+		return u:find("discord.com/api/webhooks", 1, true) ~= nil or u:find("discordapp.com/api/webhooks", 1, true) ~= nil
+			or u:find("discord.com/api/v%d+/webhooks") ~= nil
+	end
+	local function post(payload)
+		local url = string.gsub(WH.url or "", "%s+", "")
+		if url == "" then return false, "chua nhap URL webhook" end
+		if not isDiscordUrl(url) then return false, "URL khong phai Discord webhook" end
+		local body = HttpService:JSONEncode(payload)
+		for attempt = 1, 2 do
+			local ok, res = httpRequest({ Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = body })
+			if not ok then return false, res end
+			local code = res and (res.StatusCode or res.status_code)
+			if code and code >= 200 and code < 300 then return true, code end
+			if code == 429 and attempt == 1 then task.wait(2) else return false, "HTTP " .. tostring(code) end
+		end
+		return false, "429"
+	end
+
+	-- ---- tim khung bang ----
+	local function rootOf(lab)
+		local box = lab.Parent
+		while box and box ~= pg do
+			for _, d in ipairs(box:GetDescendants()) do
+				if string.lower(clean(d)) == "total damage" then return box end
+			end
+			box = box.Parent
+		end
+		return lab.Parent
+	end
+
+	local function textsOf(root)
+		local texts = {}
+		for _, d in ipairs(root:GetDescendants()) do
+			if (d:IsA("TextLabel") or d:IsA("TextButton")) and visible(d) then
+				local t = clean(d)
+				if t ~= "" then table.insert(texts, { o = d, t = t, l = string.lower(t) }) end
+			end
+		end
+		return texts
+	end
+
+	local function scrapeFields(texts)
+		local R = { fields = {}, stage = nil, result = nil }
+		local used, keyset = {}, {}
+		for _, k in ipairs(KEYS) do keyset[k[1]] = true end
+		for _, k in ipairs(KEYS) do
+			for _, e in ipairs(texts) do
+				if (e.l == k[1] or e.l == k[1] .. ":") and not used[e.o] then
+					used[e.o] = true
+					local L = e.o
+					local cy = L.AbsolutePosition.Y + L.AbsoluteSize.Y / 2
+					local tol = math.max(L.AbsoluteSize.Y, 14) * 0.75
+					local best, bx
+					for _, v in ipairs(texts) do
+						if not used[v.o] and not keyset[v.l] and not isAmount(v.t) then
+							local vy = v.o.AbsolutePosition.Y + v.o.AbsoluteSize.Y / 2
+							local dx = v.o.AbsolutePosition.X - (L.AbsolutePosition.X + L.AbsoluteSize.X * 0.3)
+							if math.abs(vy - cy) <= tol and dx > 0 and (not bx or dx < bx) then best, bx = v, dx end
+						end
+					end
+					if best then used[best.o] = true R.fields[k[1]] = best.t end
+					break
+				end
+			end
+		end
+		for _, e in ipairs(texts) do
+			if RESULT_WORDS[e.l] then R.result = RESULT_WORDS[e.l] used[e.o] = true break end
+		end
+		local skip = { ["mission results"] = true, ["rewards collected :"] = true, ["rewards collected"] = true, lobby = true, replay = true, next = true }
+		local bestSize
+		for _, e in ipairs(texts) do
+			if not used[e.o] and not skip[e.l] and not isAmount(e.t) and not e.l:match("^votes") and not e.l:match("^you can") and #e.t > 2 then
+				local sz = e.o.TextSize or 0
+				if not bestSize or sz > bestSize then R.stage, bestSize = e.t, sz end
+			end
+		end
+		return R
+	end
+
+	-- ---- ten phan thuong: nhieu cach, tu cach re den cach dat ----
+	local function imageOf(card)
+		local list = { card }
+		for _, x in ipairs(card:GetDescendants()) do table.insert(list, x) end
+		for _, x in ipairs(list) do
+			if (x:IsA("ImageLabel") or x:IsA("ImageButton")) and x.Image ~= "" then return x.Image end
+		end
+	end
+
+	-- 1) Instance: attribute, StringValue, ten khung, text khong phai so luong
+	local function nameFromInstances(card)
+		local scan = { card }
+		for _, x in ipairs(card:GetDescendants()) do table.insert(scan, x) end
+		for _, x in ipairs(scan) do
+			local ok, attrs = pcall(function() return x:GetAttributes() end)
+			if ok then
+				for k, v in pairs(attrs) do
+					if type(v) == "string" and v ~= "" and string.lower(k):find("name") then return v, "attribute" end
+				end
+			end
+			if x:IsA("StringValue") and string.lower(x.Name):find("name") and x.Value ~= "" then return x.Value, "StringValue" end
+		end
+		for _, x in ipairs(scan) do
+			local t = clean(x)
+			if t ~= "" and not isAmount(t) and t:find("%a") then return t, "text" end
+		end
+		local n = card.Name
+		if n ~= "" and not GENERIC[string.lower(n)] and not n:match("^%d+$") and not n:match("^%x+%-%x+") then return n, "ten khung" end
+	end
+
+	-- 2) tooltip: gia lap re chuot bang tin hieu (khong dung chuot that), doc chu moi hien ra
+	local function snapshot()
+		local set = {}
+		for _, d in ipairs(pg:GetDescendants()) do
+			if (d:IsA("TextLabel") or d:IsA("TextButton")) and visible(d) then set[d] = clean(d) end
+		end
+		return set
+	end
+	local function fireSig(obj, sig, ...)
+		if getconnections then
+			local ok, list = pcall(getconnections, obj[sig])
+			if ok and list then
+				for _, c in ipairs(list) do pcall(function(...) c:Fire(...) end, ...) end
+				return #list > 0
+			end
+		end
+		return false
+	end
+	local function nameFromTooltip(card, base, rootGui)
+		if not getconnections then return nil end
+		local targets = { card }
+		for _, x in ipairs(card:GetDescendants()) do
+			if x:IsA("GuiObject") and #targets < 6 then table.insert(targets, x) end
+		end
+		local got
+		for _, o in ipairs(targets) do
+			local cx = o.AbsolutePosition.X + o.AbsoluteSize.X / 2
+			local cy = o.AbsolutePosition.Y + o.AbsoluteSize.Y / 2
+			local f1 = fireSig(o, "MouseEnter", cx, cy)
+			local f2 = fireSig(o, "MouseMoved", cx, cy)
+			if f1 or f2 then
+				task.wait(0.2)
+				for d, old in pairs(snapshot()) do
+					if base[d] == nil and old ~= "" and not isAmount(old) and old:find("%a") and not d:IsDescendantOf(card) then
+						got = old
+						break
+					end
+				end
+				fireSig(o, "MouseLeave", cx, cy)
+				if got then return got, "tooltip" end
+			end
+		end
+	end
+
+	local function readRewards(root, texts)
+		local rewards, seen = {}, {}
+		local base
+		for _, e in ipairs(texts) do
+			if isAmount(e.t) then
+				local card = e.o.Parent
+				if card and not seen[card] then
+					seen[card] = true
+					local img = imageOf(card)
+					local name, how = nameFromInstances(card)
+					if not name and img and ITEMS[img] then name, how = ITEMS[img], "da hoc" end
+					if not name and WH.tooltip then
+						base = base or snapshot()
+						name, how = nameFromTooltip(card, base, root)
+					end
+					if name and img and ITEMS[img] ~= name then ITEMS[img] = name saveItems() end
+					if not name then name = img and ("? " .. tostring(img):gsub("rbxassetid://", "id ")) or "? (khong ro)" end
+					table.insert(rewards, { name = name, amount = e.t, how = how })
+				end
+			end
+		end
+		return rewards
+	end
+
+	local function boardOpen()
+		for lab in pairs(titles) do
+			if lab.Parent and visible(lab) then return lab end
+		end
+	end
+
+	function sendWebhook(force, lab)
+		if whBusy then return false, "dang gui" end
+		if not force and not WH.on then return false, "webhook tat" end
+		whBusy = true
+		local ok, a, b = pcall(function()
+			lab = lab or boardOpen()
+			if not lab then
+				return post({ username = "Claude Hub", content = "Test webhook OK - " .. lp.Name })
+			end
+			local root = rootOf(lab)
+			local texts = textsOf(root)
+			local R = scrapeFields(texts)
+			R.rewards = readRewards(root, texts)
+			local fields = {}
+			local function add(n, v, inline)
+				if v and v ~= "" then table.insert(fields, { name = n, value = tostring(v):sub(1, 1000), inline = inline ~= false }) end
+			end
+			add("Stage", R.stage, false)
+			for _, k in ipairs(KEYS) do add(k[2], R.fields[k[1]], true) end
+			local lines = {}
+			for _, r in ipairs(R.rewards) do table.insert(lines, r.name .. " " .. r.amount) end
+			add("Rewards", #lines > 0 and table.concat(lines, "\n") or "Khong doc duoc phan thuong", false)
+			local up = os.time() - START
+			add("Thong ke", string.format("Tong %d | Won %d | Lost %d | Next %d\nScript chay %02d:%02d:%02d",
+				count.total, count.won, count.lost, count.nexts, up // 3600, up % 3600 // 60, up % 60), false)
+			return post({ username = "Claude Hub", embeds = { {
+				title = "Mission Results - " .. (R.result or "?"),
+				color = (R.result == "Lost") and 15158332 or 5763719,
+				fields = fields,
+				footer = { text = lp.Name .. " | " .. os.date("%Y-%m-%d %H:%M:%S") },
+			} } })
+		end)
+		whBusy = false
+		if not ok then whStatus = "loi: " .. tostring(a) return false, a end
+		whStatus = a and "da gui" or ("loi: " .. tostring(b))
+		return a, b
+	end
+
+	-- in cau truc the phan thuong ra console (F9) de biet ten nam o dau
+	function dumpRewards()
+		local lab = boardOpen()
+		if not lab then warn("[PromptTP] chua thay bang Mission Results") return end
+		local root = rootOf(lab)
+		local seen = {}
+		for _, e in ipairs(textsOf(root)) do
+			if isAmount(e.t) and e.o.Parent and not seen[e.o.Parent] then
+				local card = e.o.Parent
+				seen[card] = true
+				print("[PromptTP] ===== " .. card:GetFullName() .. "  (" .. e.t .. ")")
+				local scan = { card }
+				for _, x in ipairs(card:GetDescendants()) do table.insert(scan, x) end
+				for _, x in ipairs(scan) do
+					local extra = ""
+					if x:IsA("TextLabel") or x:IsA("TextButton") then extra = ' text="' .. clean(x) .. '"' end
+					if x:IsA("ImageLabel") or x:IsA("ImageButton") then extra = " image=" .. tostring(x.Image) end
+					local ok, attrs = pcall(function() return x:GetAttributes() end)
+					if ok then for k, v in pairs(attrs) do extra = extra .. " @" .. k .. "=" .. tostring(v) end end
+					print(string.format("[PromptTP]   %s %s%s", x.ClassName, x.Name, extra))
+				end
+			end
+		end
+	end
+end
+
 local boardShown, boardSince, nextTries = false, 0, 0
 local nextCounted = false
 local lastResult = "-"
@@ -402,9 +704,10 @@ task.spawn(function()
 			if r == "won" then count.won += 1 elseif r == "lost" then count.lost += 1 end
 			lastResult = r or "?"
 			saveCount()
+			if WH.on then task.spawn(sendWebhook, false, lab) end
 		elseif lab then
 			-- bang van con: bam Next sau nextDelay, thu lai moi 1.5s toi da 8 lan
-			if (CFG.autoNext or CFG.autoReplay) and os.clock() - boardSince >= CFG.nextDelay and nextTries < 8
+			if (CFG.autoNext or CFG.autoReplay) and not whBusy and os.clock() - boardSince >= CFG.nextDelay and nextTries < 8
 				and os.clock() - boardSince >= CFG.nextDelay + nextTries * 1.5 then
 				nextTries += 1
 				-- uu tien Next, khong co Next thi moi bam Replay
@@ -551,6 +854,36 @@ task.spawn(function()
 			statLbl:SetText(string.format("Chay script: %02d:%02d:%02d\nTong bang: %d\nWON: %d   LOST: %d\nDa Next: %d lan\nLan cuoi: %s",
 				up // 3600, up % 3600 // 60, up % 60, count.total, count.won, count.lost, count.nexts, lastResult))
 		end)
+		task.wait(1)
+	end
+end)
+
+-- tab Webhook
+local tabWh = Window:AddTab("Webhook")
+local w1 = tabWh:AddLeftGroupbox("Discord webhook")
+w1:AddInput("wh_url", {
+	Text = "URL webhook", Default = WH.url, Placeholder = "https://discord.com/api/webhooks/...",
+	Callback = function(v) WH.url = tostring(v or "") saveWH() end,
+})
+w1:AddToggle("wh_on", { Text = "Tu gui khi bang hien", Default = WH.on, Callback = function(v) WH.on = v saveWH() end })
+w1:AddToggle("wh_tip", {
+	Text = "Doc ten mon bang tooltip (gia lap re chuot)", Default = WH.tooltip,
+	Callback = function(v) WH.tooltip = v saveWH() end,
+})
+w1:AddButton({ Text = "Gui thu ngay", Func = function()
+	task.spawn(function()
+		local ok, err = sendWebhook(true)
+		notify("Webhook", ok and "Da gui" or ("Loi: " .. tostring(err)))
+	end)
+end })
+w1:AddLabel("URL chi luu tren may ban (claude_prompttp_wh.json). Neu lo URL thi tao lai webhook.", true)
+local w2 = tabWh:AddRightGroupbox("Ten phan thuong")
+w2:AddLabel("Thu tu doc ten: attribute/ten khung/chu -> ten da hoc theo anh -> tooltip. Mon chua biet hien '? id ...' va se tu hoc khi doc duoc ten.", true)
+w2:AddButton({ Text = "In cau truc the ra console (F9)", Func = function() pcall(dumpRewards) end })
+local whLbl = w2:AddLabel("...", true)
+task.spawn(function()
+	while running and not Library.Unloaded do
+		pcall(function() whLbl:SetText("Trang thai: " .. whStatus) end)
 		task.wait(1)
 	end
 end)
